@@ -297,12 +297,24 @@ special types see upstream "special" how-to.
 16. **Document the SRU** on the bug via the
     [SRU bug template](#documenting-the-bug) — impact, test plan, risk
     analysis, other info; this is what the SRU team reviews.
-17. **Route the upload** — debdiff attached + `ubuntu-sponsors` subscribed,
-    or git-ubuntu merge proposal with `ubuntu-sponsors` requested to
-    review, or direct upload by an entitled uploader (sets the relevant
-    bug task *In Progress*). In this workspace: the agent prepares
-    everything and the **user** uploads after explicit OK — see golden
-    rules.
+17. **Route the upload** — two ways to get the patched packages into the
+    archive; **ask the sponsor first (debdiff route)** — the sponsor then
+    either accepts the debdiff or asks for a git-ubuntu MR (their
+    decision, not knowable in advance):
+    - **Debdiff route (default):** an uploader or sponsor uploads based on
+      the **debdiff** attached to the bug **and/or the PPA test builds** —
+      attach the debdiff (checklist below) and subscribe
+      `ubuntu-sponsors` to request sponsorship.
+    - **git-ubuntu route (optional alternative):** an uploader or sponsor
+      asks for a **git-ubuntu merge request** — branch off the package's
+      git-ubuntu repo (`git://git.launchpad.net/ubuntu/<pkg>` /
+      `https://git.launchpad.net/ubuntu/+source/<pkg>`), push the fix,
+      open a **merge proposal** against the target repo and request
+      `ubuntu-sponsors` review.
+    - (Or: direct upload by an entitled uploader — sets the relevant bug
+      task *In Progress*.) In this workspace: the agent prepares
+      everything and the **user** uploads after explicit OK — see golden
+      rules.
     **Per-leg LP checklist — a leg is only DONE when all boxes are ticked:**
     - [ ] series task `glibc (Ubuntu <Series>)` exists on the bug
           (`bug.addTask(target=series.getSourcePackage(name=…))`)
@@ -393,10 +405,18 @@ special types see upstream "special" how-to.
 - **Binary lintian after the build** — `lp_ppa.py fetch-debs` downloads the
   produced `.deb`s (completed builds suffice), `pull-lp-source -a <arch>
   -p debs <pkg> <suite> <old-version>` pulls the original version's debs as
-  baseline; run `lintian -EvIL -pedantic ./*.deb` on both and diff the tag
-  sets — errors are blockers, warnings are OK only if pre-existing on the
-  original. Beware: arch:all packages may not be built yet when only some
-  arches completed.
+  baseline; run `lintian -EvIL -pedantic ./*.deb` on both (matching arch
+  subsets!) and diff the tag sets — errors are blockers, warnings are OK
+  only if pre-existing on the original. Beware: arch:all packages may not
+  be built yet when only some arches completed. **PPA-vs-archive artifact
+  caveat (LP #2176181): a "new" tag on an arch:all package can be a build-
+  environment artifact, not a delta effect** — e.g. PPA-built glibc-doc
+  ships upstream `ChangeLog.old/*` (→ `wrong-name-for-upstream-changelog`)
+  while archive-built glibc-doc is an empty stub (→ `empty-binary-package`).
+  Judge by: (a) can the source delta plausibly affect that arch:all package?
+  (b) is the tag swap identical across legs/bases? If no + yes → PPA
+  artifact; report, don't act, and note the SRU upload is source-only
+  (archive rebuilds it its own way).
 - **Test story per package** — check (a) build-time tests: does the package
   run its test suite during build (glibc does — full upstream suite; assess
   the build log: `FAIL:`/`XFAIL:`/`XPASS:` lines, `tests.sum`, build
@@ -634,6 +654,15 @@ lintian -EvIL -pedantic <pkg>_<old-version>.dsc   # original — baseline
   maybe** (with the pre-existing/new verdict), informational tags briefly.
 - (The global packaging guidelines use `+pedantic`, which additionally
   displays pedantic `P:` tags; this gate uses the form above.)
+- **Pre-existing lintian issues (E/W) are NOT fixed in SRUs** — they are
+  packaging debt of the base version; fixing them would violate SRU
+  minimality. **Report them, don't act on them** — unless they are *real
+  bugs*, and then only via a **dedicated LP bug** (fix + separate upload,
+  not folded into this SRU).
+- **In the current development release**, lintian issues (E and W) **can**
+  be fixed — minimal patching is not as strict there (still: mechanical
+  fixes get their own changelog bullet; nothing unrelated gets smuggled
+  into a bug-fix upload).
 
 ### Quilt fuzz check — mandatory, before debsign and upload
 
@@ -873,3 +902,29 @@ something new is done or learned here:
   separator, with the **original description kept verbatim below** —
   compose by reading the current description first and asserting the
   original survives intact. Applied to LP #2176181 (5613 chars posted).
+- **2026-11-27** — SRU-leg binary lintian results (LP #2176181): all three
+  legs PASS — error sets identical old vs new (noble: 11 raw E, all
+  pre-existing base-version packaging debt). One new W per leg investigated:
+  **glibc-doc PPA-vs-archive artifact** (PPA build ships upstream
+  ChangeLog.old/*, archive build is an empty stub) — rule recorded in
+  *PPA test builds*: arch:all "new" tags can be build-env artifacts; judge
+  by delta-plausibility + cross-leg pattern; source-only SRU uploads
+  rebuild in the archive anyway.
+- **2026-11-27** — Lintian policy split (user rule, refines the gate):
+  **SRU legs never fix pre-existing lintian issues** (E/W of the base
+  version = packaging debt; report, don't act — SRU minimality) — unless
+  it's a real bug, which then gets a **dedicated LP bug + separate fix**,
+  never folded into the SRU. **Dev-release legs may fix lintian issues
+  (E/W)** — minimality is not as strict there (own changelog bullet, still
+  nothing unrelated smuggled into a bug-fix upload). Context: LP #2176181
+  noble leg showed 11 pre-existing E on the 0ubuntu8.12 baseline.
+- **2026-11-27** — Upload routing made explicit (user rule): **two routes
+  into the archive** — (1) uploader/sponsor via **debdiff and/or PPA**
+  (default, tried first), (2) **git-ubuntu merge request** (optional, only
+  when an uploader/sponsor asks for it; branch off the git-ubuntu repo,
+  push, MP + ubuntu-sponsors review). Pipeline step 17 restructured;
+  `git-ubuntu`/Launchpad-MP added to the README toolbox.
+- **2026-11-27** — Route nuance clarified (user): the next step is **asking
+  the sponsor to upload** — the sponsor either accepts the debdiff (and/or
+  PPA) or asks for a git-ubuntu MR; **their decision, not knowable in
+  advance**. First full run (LP #2176181) otherwise complete.

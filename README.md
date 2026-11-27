@@ -41,6 +41,7 @@ conventions live in `skills/sru.md`, not here):
 | `debsign` / `gpg` | Sign `.changes`/`.dsc` — **only with explicit OK** |
 | `dput` | Upload — **only with explicit OK**, and never `dput ubuntu` (archive) — PPA targets only |
 | `launchpadlib` (Python) | LP API — bugs, series/tasks, tags, attachments, PPAs |
+| `git-ubuntu` / Launchpad MP | Optional upload route: branch off the package's git-ubuntu repo (`git.launchpad.net/ubuntu/+source/<pkg>`), push the fix, open a merge proposal + request `ubuntu-sponsors` review — used when an uploader/sponsor prefers an MP over the debdiff (debdiff route is the default) |
 | `tools/pkg-status/scripts/lp_ppa.py` | Tested LP helpers: `bug-info`, `attach`, PPA `ensure`/`builds`/`fetch-debs` (prefers the private token for bugs) |
 | `tools/pkg-status/scripts/lp_auth_private.py` | Web-authorize a private-capable LP token (LP answers 404 for invisible private bugs) |
 | Web: `api.github.com`, `raw.githubusercontent.com` | Upstream research — sourceware gitweb/bugzilla are Anubis bot-blocked; use mirrors/APIs instead |
