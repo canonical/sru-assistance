@@ -1,0 +1,4 @@
+# Per-bug SRU case folders (lp<NNNNNNN>/) are LOCAL ONLY — never committed.
+# They also live on Launchpad (bug description + attachments).
+# The git repo tracks only: the skill, templates, and this README/.gitignore.
+lp[0-9]*/

@@ -57,13 +57,15 @@ wins on conflict):
 ## Workspace layout & naming conventions
 
 ```
-/root/SRUs/
+/root/SRUs/                          # git repo (branch main; prefixless tags 0.0.0, …)
 ├── README.md                        # this project
+├── .gitignore                       # lp[0-9]*/ case folders are never committed
 ├── skills/
 │   └── sru.md                       # THIS skill — canonical state of the art
 ├── templates/
 │   └── sru-bug-description.md      # fillable SRU bug template (upstream verbatim)
 └── lp<NNNNNNN>/                     # one folder per Launchpad bug — created on demand
+                                      # LOCAL ONLY (git-ignored) + Launchpad — never in git
 ```
 
 The skill is registered with OpenCode via the symlink
@@ -76,6 +78,10 @@ Everything about one SRU lives in `lp<real-bug-number>` (e.g. `lp2054321`):
 debdiffs, Debian source packages, notes (`notes.md`), test scripts, logs,
 scratch state. Test/dry-run bugs use `8888888` (`lp8888888`); `7777777` is
 only the changelog placeholder, never a folder name.
+
+**Case folders are local-only** — git-ignored (`.gitignore`: `lp[0-9]*/`),
+never committed. Their durable homes are exactly two: this local folder and
+Launchpad (bug description + attachments).
 
 Worked example:
 
@@ -102,7 +108,9 @@ The workspace is a standalone git repository (branch `main`), versioned
 with plain numeric tags (`0.0.0`, …). Commit style follows the global
 guidelines: short subject line (≤ 72 chars) plus an optional brief body,
 one logical change per commit. The repo stays **local** — pushing it
-anywhere needs an explicit OK, as does every commit/tag.
+anywhere needs an explicit OK, as does every commit/tag. Tracked content:
+skill, templates, README — **never** the `lp<NNNNNNN>/` case folders
+(`.gitignore`d; they live only locally and on Launchpad).
 
 ### Debian source package folders
 
@@ -320,7 +328,8 @@ something new is done or learned here:
   the durable, reusable lessons in the matching section above and append a
   line to the *Update log* below.
 - New gotchas, naming/tooling decisions, Launchpad quirks, process changes:
-  same — update in the same session, don't rely on chat memory.
+  same — update the skill in the same session (don't rely on chat memory)
+  **and leave a short message in the session** noting what was added.
 - Per-bug minutiae stays in the `lp<NNNNNNN>/` folder (its `notes.md`); only
   cross-bug, reusable knowledge goes into this skill.
 - Never delete history — extend and annotate instead.
@@ -337,4 +346,10 @@ something new is done or learned here:
   rules. Sources: upstream SRU docs (fetched 2026-11-27) + the global
   packaging guidelines.
 - **2026-11-27** — Workspace initialized as a standalone git repository
-  (branch `main`); initial commit tagged `0.0.0`.
+  (branch `main`); initial commit tagged `0.0.0` (prefixless tag naming
+  confirmed by the user).
+- **2026-11-27** — Standing instructions confirmed: `lp<NNNNNNN>/` case
+  folders are **never** stored in git (`.gitignore`: `lp[0-9]*/`) — they
+  live only locally and on Launchpad; every further rule/learning is added
+  to this skill automatically (announced in the session); commits/tags
+  still need an explicit OK.
