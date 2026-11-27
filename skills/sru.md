@@ -40,15 +40,31 @@ wins on conflict):
    --sign`, any signing operation). Signing and uploading are the user's
    actions (or happen only on explicit instruction).
 3. **All SRU data lives under `/root/SRUs`.** Per-bug artifacts go in the
-   `lp<NNNNNNN>/` folder, never scattered elsewhere; nothing secret
-   (tokens, `~/.launchpadlib/credentials`, signing keys) is ever committed.
+   `lp<NNNNNNN>/` folder, never scattered elsewhere. **Credentials NEVER go
+   into the repo — not even into git-ignored folders**: tokens stay in
+   `~/.launchpadlib/`, GPG keys in `~/.gnupg/`, both outside the repo. The
+   repo may be pushed to GitHub (public) at any time — treat everything
+   inside it as publishable.
 4. **Verify the Launchpad bug number before any write to Launchpad**: re-read
    it from its source, fetch it (e.g. `lp_ppa.py bug-info --bug N`), and
    check the title matches the package and subject. A transposed digit lands
-   a file on somebody else's, possibly public, bug.
-5. **No busy-wait polling.** Trigger builds/checks, then verify with a single
-   one-shot read on demand — never in a loop.
-6. The global packaging rules apply on top of this skill:
+   a file on somebody else's, possibly public, bug. Always reference bugs by
+   the **canonical short URL** `https://bugs.launchpad.net/bugs/NNNNNN` —
+   never project-qualified forms like
+   `https://bugs.launchpad.net/<project>/+bug/NNNNNN`.
+5. **Never poll Launchpad (or any external service).** After a PPA test
+   upload, do **not** check the build status on my own — the user tells me
+   when, or I explicitly ask first because a next step depends on it. A
+   **completed build** is sufficient to proceed (its binaries are
+   downloadable from the build page's "Built files"); the *publishing*
+   phase can take very long and is never waited on.
+6. **Process EVERY affected in-service release, in order: development
+   release first, then newest → oldest affected release. Never skip an
+   affected release in between** — a leg is only skipped when the user
+   explicitly says so. Every leg gets the *full* treatment (all gates +
+   per-leg LP checklist, pipeline step 17); an upload "go" covers the
+   entire leg, never just the dput.
+7. The global packaging rules apply on top of this skill:
    `~/.config/opencode/AGENTS.md` → `/root/docs/packaging-guidelines.md`
    (human-in-the-loop tiers, private-bug handling, lintian, quilt, debdiff,
    long-running commands). The **Launchpad**, **dput** and **debsign** skills
@@ -78,6 +94,11 @@ Everything about one SRU lives in `lp<real-bug-number>` (e.g. `lp2054321`):
 debdiffs, Debian source packages, notes (`notes.md`), test scripts, logs,
 scratch state. Test/dry-run bugs use `8888888` (`lp8888888`); `7777777` is
 only the changelog placeholder, never a folder name.
+
+**Always create a `notes.md`** in every case folder — bug summary + links,
+analysis (affected releases), plan and state ("what's done / pending /
+blocked"), decisions and open questions — and keep it current as the SRU
+progresses. It is the durable per-bug memory (the skill stays cross-bug).
 
 **Case folders are local-only** — git-ignored (`.gitignore`: `lp[0-9]*/`),
 never committed. Their durable homes are exactly two: this local folder and
@@ -131,11 +152,79 @@ string, `N` an integer that increases by one per new iteration:
 > the real Ubuntu version before any real upload (needs all-pocket check via
 > `rmadison`).
 
+### Quilt patches — always DEP-3 compliant
+
+Every quilt patch we create or carry gets a **DEP-3-compliant header**:
+
+- `Description:` — what the patch does and why (user-readable).
+- `Origin:` / `Applied-Upstream:` — upstream commit URL (plus `Author:`)
+  when the patch is a cherry-pick/backport.
+- `Bug-Ubuntu: https://bugs.launchpad.net/bugs/NNNNNN` — **canonical
+  short URL**, never the long `/ubuntu/+source/<pkg>/+bug/` form.
+- `Forwarded:` — the upstream issue URL once forwarded; then **no**
+  additional `Bug:` line pointing to that same resource (redundant).
+- `Last-Update:` — ISO date of the backport.
+- Match the package's existing patch style (naming scheme, `series`
+  placement) — see the **quilt** skill for mechanics.
+
+## Release landscape & affected-release triage
+
+**In-service Ubuntu releases (as of 2026-11-27 — re-check at the start of
+every SRU, the set shifts with each release):**
+
+| Release    | Codename  | Role                                  |
+|------------|-----------|---------------------------------------|
+| 24.04 LTS  | noble     | oldest in-service LTS — SRU target     |
+| 26.04 LTS  | resolute  | current LTS                           |
+| 26.10      | stonking  | current interim release               |
+| 27.04      | tenacious | **development release**               |
+
+**Out of service — skip without checking** (at this time): 24.10 oracular,
+25.04 plucky, 25.10 questing.
+
+**Fix ordering (user rule):** an SRU fix is applied to the current
+**development release first**, then from **newest to oldest** affected
+release. (Upstream SRU policy: the dev release must be fixed and its bug
+task *Fix Released* before an SRU is accepted — unless the dev release is
+not yet open.)
+
+**Triage — is release X affected?**
+
+1. Hint the initially-targeted release from the bug **title**
+   (`[UBUNTU 24.04]` prefix) and **tags** (`targetmilestone-inin2404`
+   etc. — often unset, then the title is the only hint).
+2. Bugs can also carry each affected Ubuntu release as a **series task** —
+   check the bug's *Affects* table (rows like "zlib (Ubuntu Lunar)" — see
+   https://bugs.launchpad.net/bugs/2002511), i.e.
+   `[t.bug_target_name for t in bug.bug_tasks]` via launchpadlib. One LP bug
+   per issue, with one task per affected series.
+3. `rmadison -a source <pkg>` → newest version **across all pockets**
+   (`release`, `-security`, `-updates`, `-proposed`). **rmadison
+   automatically skips releases that are no longer in service** — the
+   quick way to list only the relevant releases.
+4. `pull-lp-source -d <pkg> <suite>` (download-only) and check the exact
+   upstream source file in the tarball — no need to unpack the whole tree:
+   `tar -xJf <pkg>_<v>.orig.tar.xz --wildcards '<pkg>-*/<path>' -O | grep …`
+   Also check `debian/patches/` for an existing Ubuntu backport of the fix.
+5. Compare against the upstream fix: **sourceware gitweb/bugzilla are
+   Anubis bot-blocked** — use `https://api.github.com/repos/bminor/glibc/…`
+   instead (mirror archived 2026-02, but commits are current; **release
+   tags stop around 2.42**, so use commit dates + the Ubuntu tarballs as
+   ground truth, not tags).
+   Caveat: `pull-lp-source` prints `Public key not found, could not verify
+   signature` for Ubuntu dscs (LP signing key not in the local keyring) —
+   always report that explicitly, never gloss over it; orig tarballs may
+   still carry a gpg-verifiable upstream `.asc`.
+
 ## The SRU pipeline (end to end)
 
 ```
-prepare (bug docs + fixed package)
-  → upload → "Unapproved" queue
+bug number → read & investigate → triage affected in-service releases
+  → find/develop the fix (upstream cherry-pick if available)
+  → source build (development release first, then SRUs newest → oldest)
+  → lintian gate → minimality check on the debdiff
+  → user debsigns → dput to PPA lp<NNNNNNN> (test build, all arches)
+  → SRU bug documentation + upload/sponsorship → "Unapproved" queue
   → SRU team reviews upload + bug documentation
   → accepted into -proposed → builds
   → QA / Test Plan executed in -proposed, results posted to bugs
@@ -145,39 +234,183 @@ prepare (bug docs + fixed package)
   → monitor bug mail ≥ 1 week for regressions
 ```
 
-Step by step (standard SRU; special types see upstream "special" how-to):
+Step by step, **fine-grained** (each step = one action, roughly one command —
+kept granular so parts of the flow can be automated later). Standard SRU;
+special types see upstream "special" how-to.
 
-1. **Check the upload qualifies** (see *What qualifies* below). Not a
-   straightforward minimal cherry-pick → special SRU type; follow its docs.
-2. **Check the general requirements** (see below).
-3. **Document the SRU** on the Launchpad bug using the
-   [SRU bug template](#documenting-the-bug) — justification, user impact,
-   test plan, risk analysis. This is what the SRU team reviews.
-4. **Prepare the upload**: minimal debdiff / source package with a correct
-   changelog (correct target release, `LP: #NNNNNN`, nothing unrelated — see
-   *Upload requirements*).
-5. **Get it uploaded** — one of:
-   - attach the debdiff to the bug and subscribe `ubuntu-sponsors`
-     (sponsorship), or
-   - git-ubuntu branch + merge proposal with `ubuntu-sponsors` requested to
-     review, or
-   - uploader uploads and sets the relevant bug task to *In Progress*.
-   In this workspace: the agent prepares everything and the **user** (or
-     sponsor) uploads after explicit OK — see golden rules.
-6. **Review**: the SRU team reviews both the unapproved-queue upload and the
-   bug documentation; address their comments. Problem found while still
-   unapproved → ask the SRU team (Matrix `#sru`) to reject — the same version
-   number can be reused after a rejection.
-7. **Accepted into -proposed** → package builds; track via the
-   [Pending SRU report](https://ubuntu-archive-team.ubuntu.com/pending-sru.html).
-8. **Verify in -proposed** (see below), post results as bug comments, set the
-   verification tags.
-9. **Aging & release**: ≥ 7 days in -proposed plus all release criteria met
-   → SRU team releases to -updates. Priority SRU stuck? Contact an SRU
-   vanguard (upstream "Contact the SRU team" how-to).
-10. **After release**: subscribe to the package's bug mail (if not already)
-    and monitor Launchpad for regressions for at least one week. Regression
-    → upstream "Report a regression" how-to.
+**Phase A — intake & analysis (read-only, fully automatable):**
+
+1. **Fetch the bug** by number from the canonical URL
+   (`https://bugs.launchpad.net/bugs/NNNNNN`) — description, comments, tags,
+   attachments, *Affects* series tasks; note the initially targeted release
+   (title prefix, `targetmilestone-*` tag).
+2. **Investigate the issue** — reproducer, root cause, affected upstream code,
+   linked upstream bugs/commits.
+3. **Triage affected in-service releases** — `rmadison -a source <pkg>`
+   (auto-skips EOL), `pull-lp-source -d` per release, check the code in each
+   tarball, check `debian/patches/` for existing backports (→
+   *Release landscape & affected-release triage*).
+4. **Find the fix** — upstream commit(s) to cherry-pick if available (often
+   trivial, as in LP #2176181) — **else develop one** (and consider
+   forwarding upstream); verify it applies per affected release.
+
+**Phase B — package the fix (repeat per release, dev release first):**
+
+5. **Check qualification** — SRU criteria (*What qualifies*), special SRU
+   type, *General requirements* (dev release fixed first; minimal change).
+6. **Pull & unpack** the base source: `pull-lp-source <pkg> <suite>`,
+   `dpkg-source -x <pkg>_<ver>.dsc`.
+7. **Create the quilt patch** with a **DEP-3 header** (Origin / Bug /
+   Bug-Ubuntu canonical URL / Author / Last-Update), `quilt add` the
+   file(s), edit, `quilt refresh`; register in `series`; then the
+   **quilt fuzz check** over the whole series — no patch, old or new, may
+   report fuzz (→ *Quilt fuzz check*).
+8. **Add the changelog entry** — `dch -v <new-version> -D <suite>
+   --urgency=…`; active voice, compact, `LP: #NNNNNN`, ≤ 80 columns,
+   paths abbreviated `d/`, `d/p/` (→ *Changelog entry style*).
+9. **Build the source package** — `dpkg-buildpackage -S -d -uc -us`
+   (unsigned).
+10. **Lintian gate** — `lintian -EvIL -pedantic` on new **and** original
+    `.dsc`; report errors (blockers) + warnings (OK if pre-existing).
+11. **Minimality check** — `debdiff old.dsc new.dsc`, read it, confirm
+    *exactly* the intended minimal delta.
+
+**Phase C — test build (user-gated):**
+
+12. **debsign** — print the copyable `debsign -k <16-char-key-id> …`
+    line for the user; verify the signature afterwards.
+13. **PPA prep** — `lp_ppa.py ensure --name lp<NNNNNNN> --proposed
+    --arches …` (all `debian/control` arches + `amd64v3` for amd64
+    packages) if the PPA does not exist yet.
+14. **dput** — `echo "yes" | dput ppa:<lp-user>/lp<NNNNNNN>
+    …_source.changes`.
+15. **Build status — only on user signal, never poll.** Assess per arch;
+    **riscv64 is extremely slow → normally do not wait for it** (proceed
+    with the other arches). A build marked *failed* **with no build log**
+    is a Launchpad infrastructure issue → **simply restart the build** and
+    re-check later. A *completed* build suffices (fetch `.deb`s from its
+    "Built files"), never wait for publishing. After the relevant builds:
+    **binary lintian vs baseline** and **test runs** (→ *PPA test builds*).
+
+**Phase D — SRU documentation & upload (per SRU leg, user-gated):**
+
+16. **Document the SRU** on the bug via the
+    [SRU bug template](#documenting-the-bug) — impact, test plan, risk
+    analysis, other info; this is what the SRU team reviews.
+17. **Route the upload** — debdiff attached + `ubuntu-sponsors` subscribed,
+    or git-ubuntu merge proposal with `ubuntu-sponsors` requested to
+    review, or direct upload by an entitled uploader (sets the relevant
+    bug task *In Progress*). In this workspace: the agent prepares
+    everything and the **user** uploads after explicit OK — see golden
+    rules.
+    **Per-leg LP checklist — a leg is only DONE when all boxes are ticked:**
+    - [ ] series task `glibc (Ubuntu <Series>)` exists on the bug
+          (`bug.addTask(target=series.getSourcePackage(name=…))`)
+    - [ ] **assignee + importance mirrored** from the previous series task
+          (same "Assigned to" + "Importance" — not applicable to the
+          development release)
+    - [ ] that task set to *In Progress* (→ *Fix Released* when accepted)
+    - [ ] **project entry checked** (e.g. "Ubuntu on IBM z Systems"): if its
+          status is *New/Triaged/Confirmed* → set to *In Progress* too; if
+          its "Assigned to" is *Unassigned* → assign **Skipper Bug
+          Screeners** (project `ubuntu-z-systems`) or **Ubuntu on IBM Power
+          Systems Bug Triage** (project `ubuntu-power-systems`)
+    - [ ] the leg's **debdiff attached** to the bug (minimal comment:
+          version transition + fix) — one attachment **per leg**; never
+          skip the leg whose upload was just triggered
+    - [ ] PPA-builds comment posted **once per PPA** (all legs share the
+          same `lp<NNNNNNN>`), not per leg
+    - [ ] case `notes.md` evidence-matrix row updated
+    (Incident: the stonking leg was uploaded but its series task + debdiff
+    attachment were forgotten when moving to the next leg — caught by the
+    user. An upload "go" covers the whole checklist, not just dput.)
+18. **SRU team review** — address comments on upload + documentation;
+    problem while still unapproved → ask for a rejection (Matrix `#sru`;
+    the same version number can be reused).
+
+**Phase E — acceptance, verification, release (mostly LP-side):**
+
+19. **Accepted into -proposed** → package builds; track via the
+    [Pending SRU report](https://ubuntu-archive-team.ubuntu.com/pending-sru.html).
+20. **Verify in -proposed** (→ *Verification in -proposed*) — run the
+    agreed test plan against the -proposed packages, post results as bug
+    comments (user OK), flip the `verification-done-<series>` tags.
+21. **Aging & release** — ≥ 7 days in -proposed, all *Release checklist*
+    criteria met → SRU team releases to -updates (never Fri/Sat/Sun);
+    priority SRU stuck → contact an SRU vanguard.
+22. **After release** — subscribe to the package's bug mail, monitor
+    Launchpad for regressions ≥ 1 week; regression → upstream
+    "Report a regression" how-to.
+
+### PPA test builds
+
+- PPA name: `lp<NNNNNNN>` (lower case, same number as the bug) under the LP
+  user — `tools/pkg-status/scripts/lp_ppa.py ensure --owner <user>
+  --name lp<NNNNNNN> --displayname lp<NNNNNNN> --description …`.
+- **Always enable the `-proposed` archive dependency** (`--proposed`) — test
+  builds must be able to pull from Ubuntu's `-proposed` pocket.
+- **Build on ALL architectures the package supports** — derive from
+  `Architecture:` in `debian/control` (`any` ⇒ amd64, arm64, armhf,
+  ppc64el, riscv64, s390x; no i386). **If the package builds for amd64,
+  also enable `amd64v3` by default.** Never build only the *affected*
+  architecture, even for a clearly arch-specific bug (e.g. s390x):
+  cross-arch builds catch surprising regressions before they reach the
+  archive. **For `amd64v3`, a successful build is sufficient** — no
+  separate lintian run on amd64v3 binaries on top of the amd64 ones.
+- When proposing a signing key (`debsign -k …`): verify with
+  `gpg --list-secret-keys --keyid-format long` (no output truncation), state
+  exactly where the ID came from, **use the full 16-char key ID**
+  (fingerprint suffix — never the 8-char short ID), and have the user
+  confirm it is the intended key. The user's signing key:
+  `56DC3CDCCE178F50` (fingerprint
+  `D292B3000E85B9B7F939A0B956DC3CDCCE178F50`, UID
+  `Frank Heimes <frank.heimes@canonical.com>`). Public key IDs/UIDs are not
+  credentials and may be stored here; private key material never.
+- **Never poll the PPA build status** — polling puts load on Launchpad.
+  Check only when the user says so, or after explicitly asking because a
+  next step depends on the result. (Not even a single "courtesy" check
+  right after the upload.)
+- **riscv64 builds are extremely slow** — normally do **not** wait for the
+  riscv64 builds to complete; proceed once the other architectures are
+  done (report riscv64 as still pending).
+- For an **arch-specific fix**, the affected architecture's build is the
+  **critical result** — it proves the fix actually builds/passes there
+  (LP #2176181: s390x); the remaining arches guard against cross-arch
+  regressions.
+- **Remote s390x test system**: once the build for the *affected*
+  architecture succeeded, **ask the user** for password-less SSH access to
+  a remote z Systems/s390x machine (incl. sudo) to run reproducer/tests
+  on real hardware. Such a machine is **not always available** — ask every
+  time, don't assume. Record the concrete host in the case folder's
+  `notes.md`, **not** in this skill (the repo may go public; internal host
+  details stay local).
+- A build marked **failed but with no build log** points to a Launchpad
+  **infrastructure issue**, not a package problem → **simply restart the
+  build** and re-check later (on user signal).
+- **Never wait for the publishing phase** — it can take very long. A
+  *completed build* is enough: take the `.deb`s from the successful build's
+  page ("Built files"), not from published/archive binaries.
+- **Binary lintian after the build** — `lp_ppa.py fetch-debs` downloads the
+  produced `.deb`s (completed builds suffice), `pull-lp-source -a <arch>
+  -p debs <pkg> <suite> <old-version>` pulls the original version's debs as
+  baseline; run `lintian -EvIL -pedantic ./*.deb` on both and diff the tag
+  sets — errors are blockers, warnings are OK only if pre-existing on the
+  original. Beware: arch:all packages may not be built yet when only some
+  arches completed.
+- **Test story per package** — check (a) build-time tests: does the package
+  run its test suite during build (glibc does — full upstream suite; assess
+  the build log: `FAIL:`/`XFAIL:`/`XPASS:` lines, `tests.sum`, build
+  "Status: successful") and (b) autopkgtests (`debian/tests/control` —
+  glibc: `upstream-testsuite` with `@builddeps@`). Run/trigger them via
+  Ubuntu's autopkgtest infra on matching arch runners — **no local s390x
+  emulation on the amd64 host** (no qemu-s390x, no binfmt) — or defer to
+  the -proposed SRU verification (when the tests already run as part of
+  the build, deferring the standalone autopkgtest to -proposed is fine —
+  LP #2176181 practice). Beware reproducers that depend on build flags
+  (LP #2176181 repro crashes at -O1; stock builds use -O2): a repro not
+  crashing at a given level **does not prove** that level is safe — it may
+  crash there too, it is just *unknown/unverified*; state exactly that in
+  the Test Plan.
 
 ## What qualifies for an SRU
 
@@ -235,6 +468,51 @@ in a private bug, create a separate public bug for it). If the source package
 changed names across releases, add the other name via *Also affecting*. Make
 sure the dev release is fixed before proceeding.
 
+**Always draft the SRU template as a dedicated file**
+`lp<NNNNNNN>/sru-template-draft.md` first (never only in chat) — for review,
+iteration, and clean copy-paste into Launchpad. Only post to the bug after
+explicit user OK. **Draft style (user rules):**
+
+**LP bug-description structure when posting the template** (user rule):
+headline **`SRU Justification:`**, blank line, template body, then a
+separator line **`__________`** (blank lines around it), then the
+**original description kept verbatim below** — never delete/replace
+existing description content. Implementation: read the current
+description first, compose
+`SRU Justification:\n\n<template body>\n\n__________\n\n<original>`
+(assert: title matches, original contained, headline present — before
+saving).
+
+- **Keep it compact** — the bug audience needs substance, not prose. More
+  tests in the Test Plan are welcome, but **don't go over and beyond**:
+  the LP #2176181 draft's level (reproducer + a few conversion/roundtrip
+  checks + build-time suite note) is the upper bound — "just fine, maybe
+  already a bit too much".
+- **[ Test Plan ] = real, copy-pasteable steps/commands** that someone *not
+  familiar with this case* can execute verbatim — **including the expected
+  output** of each command (shown as it will appear).
+- Arch-scope statements ("no regressions expected outside s390x …") belong
+  into **[ Where problems could occur ]**, not into the Test Plan.
+
+**Adding an affected series as a task** (launchpadlib):
+`bug.addTask(target=lp.distributions['ubuntu'].getSeries(
+name_or_version='<series>').getSourcePackage(name='<pkg>'))` — then
+`task.status = 'In Progress'; task.lp_save()` when work on that leg starts.
+**Verify bug number and title before any LP write** (rule 4).
+
+**Attaching the debdiff** per release leg (`lp_ppa.py attach --bug N --file
+… --comment … --description …`) — user-OK required each time. **Comment
+structure** (user preference):
+- **Separate comment BEFORE the attachment** (once PPA builds are up):
+  `PPA test builds are available in this PPA: https://launchpad.net/~<lp-user>/+archive/ubuntu/lp<NNNNNNN>`
+  — **never mention delayed/pending arches (e.g. riscv64) in LP comments;
+  ignore that for the bug audience.**
+- The **attachment comment stays minimal** — version transition + the
+  fix: `Debdiff for <series> (<release>): <pkg> <old> -> <new>. Backports
+  the upstream fix (commit <sha>, [BZ #N]) as d/p/<patch>.`
+- Optional add-on (more for us than the LP audience):
+  `Test suite is executed during build time.`
+
 Fill in the **SRU bug template** (kept verbatim in
 `templates/sru-bug-description.md`) — `[ Impact ]`, `[ Test Plan ]`,
 `[ Where problems could occur ]`, `[ Other Info ]`:
@@ -273,8 +551,106 @@ them from the bug.
 - Local packaging style (from the global guidelines): only ever add a *new*
   changelog entry, bullets start capitalized, ≤ 80 columns per line, placeholder
   `LP: #7777777` when no real bug exists, `d/watch` format + `Standards-Version`
-  kept current, `lintian -EvIL +pedantic` clean on source **and** built
-  binaries (new warnings vs the previous archive version must be fixed).
+  kept current.
+- **Minimality is a hard requirement — always inspect the debdiff.** After
+  building the new source package, generate the debdiff and read it: it must
+  contain **exactly the intended minimal delta** (the fix + its changelog
+  entry + patch registration), nothing else.
+- **Numeric identifiers are never trusted from memory.** Bug numbers (LP,
+  upstream BZ), CVE ids, commit hashes: **grep-verify against their source
+  after writing them** (changelog, patch header, LP comment). Transposed
+  digits (`#343452` vs `#34952`) happen — a written constant must be
+  re-checked mechanically, not just visually. (Incident: LP #2176181
+  resolute changelog, typo caught in self-review before build; verified
+  afterwards with grep: 1× correct, 0× typo.) Any unexpected hunk, unrelated
+  whitespace/formatting churn, or stray file is a blocker — re-do the change
+  minimally instead of explaining the extra noise away. Report the verdict
+  ("debdiff is exactly the minimal expected delta") explicitly.
+
+### New version string per leg (dev vs SRU)
+
+**When in doubt about versioning, consult:**
+<https://ubuntu.com/project/docs/how-ubuntu-is-made/concepts/version-strings/>
+— and **verify with `dpkg --compare-versions`** (the decisive check for
+upgrade paths; never assert ordering without running it).
+
+Scheme (SRU section of that page). Only the **Ubuntu revision** ever
+changes for an SRU:
+
+- **Development release:** plain increment of the number after `ubuntu` —
+  `ubuntu3` → `ubuntu4` (LP #2176181 tenacious: `2.44-1ubuntu3` → `2.44-1ubuntu4`).
+- **Stable releases (SRU):** increment `Y` in `ubuntuX.Y` — `ubuntu2.1` →
+  `ubuntu2.2` (LP #2176181 stonking: `2.44-1ubuntu2.1` → `2.44-1ubuntu2.2`).
+  **Never increment `X`** — Ubuntu delta is always captured in `Y`.
+- First SRU change on a plain `ubuntuX` version → append `.1`
+  (`2.43-1ubuntu2` → `2.43-1ubuntu2.1`); no `ubuntuX` at all → `ubuntu0.1`.
+- **A version string may be uploaded only once, across all releases.** If
+  the same base version gets the same fix in several releases, disambiguate
+  with the per-release `YY.MM` between `ubuntuX` and `.Y`
+  (`ubuntu0.25.04.1` vs `ubuntu0.24.04.1`).
+- **Upgrade-path invariant:** starting from the current dev release going
+  down, every leg's new version must compare as *older* than the one above
+  it (`dpkg --compare-versions`) — e.g. LP #2176181: noble `2.39-…` <
+  resolute `2.43-…` < stonking `2.44-1ubuntu2.2` < tenacious
+  `2.44-1ubuntu4` (`ubuntu2.2` < `ubuntu4` ✓). Upcoming legs:
+  resolute `2.43-2ubuntu2.7` → `2.43-2ubuntu2.8`, noble
+  `2.39-0ubuntu8.12` → `2.39-0ubuntu8.13`.
+
+### Changelog entry style
+
+- **Every entry references its bug** in the form `LP: #1234567` (real number;
+  `LP: #7777777` placeholder only when none exists).
+- **Active voice** — "Update file abc", never "Updated file abc".
+- **Hard limit: 80 characters per line** (absolute max).
+- **Be compact** — say the same in fewer words; a short entry is fine
+  (LP #2176181's entry is the benchmark: summary bullet + one sub-bullet
+  with the patch and its upstream origin).
+- **Path abbreviation**: `debian/` → `d/`, subpaths accordingly —
+  `debian/patches/foo.patch` → `d/p/foo.patch`,
+  `debian/patches/ubuntu/…` → `d/p/ubuntu/…`, `debian/control` → `d/control`.
+- Worked example (LP #2176181; shown with the abbreviation rule applied):
+  ```
+  * Fix segfault in 8bit-generic.c iconv modules like IBM1047 on s390x
+    (LP: #2176181)
+    - d/p/s390x-8bit-generic-early-clobber.patch: mark R_TMP as
+      early-clobber ("=&d") in __to_generic_vx, cherry-picked from upstream
+      commit ff45d05f [BZ #34952].
+  ```
+
+### Lintian gate — mandatory, before debsign and upload
+
+Immediately after the new/updated source package is built, and **before**
+asking the user to debsign (and before any upload):
+
+```bash
+lintian -EvIL -pedantic <pkg>_<new-version>.dsc   # the update
+lintian -EvIL -pedantic <pkg>_<old-version>.dsc   # original — baseline
+```
+
+- **Always run lintian on the original package too** — warnings are
+  usually OK if they are also on the original; only *new* errors/warnings
+  are ours to fix.
+- Report a summary of the outcome: **errors definitely**, **warnings
+  maybe** (with the pre-existing/new verdict), informational tags briefly.
+- (The global packaging guidelines use `+pedantic`, which additionally
+  displays pedantic `P:` tags; this gate uses the form above.)
+
+### Quilt fuzz check — mandatory, before debsign and upload
+
+- Applies to **every** patch in the series — the **existing/old** patches
+  just as much as any **newly created** one.
+- **Fuzz breaks the build**: dpkg-source / dpkg-buildpackage reject (or
+  mis-apply) patches whose recorded context no longer matches — never ship
+  fuzz, never build on top of it.
+- Procedure (after the source package is built, from a clean tree):
+  `quilt pop -a && quilt push -a` — watch the output for `fuzz` (and
+  obviously `FAILED`).
+- If **any** patch reports fuzz → `quilt refresh` that patch to re-record
+  its context, then repeat the full `pop -a && push -a` cycle and confirm
+  **zero fuzz** remains (also record a `* Refresh d/p/<patch> to solve
+  fuzz.` changelog bullet).
+- Gate order: **zero fuzz → lintian gate → minimality check → then** ask
+  the user to debsign.
 
 ## Verification in -proposed
 
@@ -353,3 +729,147 @@ something new is done or learned here:
   live only locally and on Launchpad; every further rule/learning is added
   to this skill automatically (announced in the session); commits/tags
   still need an explicit OK.
+- **2026-11-27** — Minimality rule hardened at the user's insistence: the
+  debdiff must always be **read and confirmed as exactly the minimal
+  intended delta** — any extra hunk is a blocker. Toolbox reference
+  (tools used and planned) added to `README.md` — tool lists live in the
+  README, process rules in this skill.
+- **2026-11-27** — PPA test-build rules (user-confirmed): PPA named
+  `lp<bug>` per case, `-proposed` dependency **always** enabled, and test
+  builds on **all package-supported architectures** (from `Architecture:`
+  in `debian/control`) — never only the affected arch, even for
+  arch-specific bugs — to catch cross-arch regressions. Also: signing-key
+  suggestions must state their source and be confirmed by the user.
+- **2026-11-27** — Signing-key rule corrected by the user: use the **full
+  16-char key ID** (`56DC3CDCCE178F50`), never the 8-char short form
+  (`CE178F50` — same key, but the short ID "did not work"); verify keyring
+  untruncated with `--keyid-format long`, state the ID's source, user
+  confirms. **Credentials never enter the repo — not even git-ignored**;
+  the repo is treated as publishable (GitHub) at all times.
+- **2026-11-27** — New PPA rule: **amd64 packages also get `amd64v3`
+  enabled by default** (applied to lp2176181 via `ensure --union`).
+- **2026-11-27** — No-polling rule sharpened by the user: after a PPA test
+  upload, **never** look up the build status unprompted (load on
+  Launchpad) — the user tells me, or I ask first when a next step depends
+  on it. And **never wait for publishing**: a completed build is enough;
+  binaries come from the build page's "Built files", not from published
+  binaries.
+- **2026-11-27** — **Lintian gate** added as a mandatory step (user rule):
+  after the new source package is built, **before** debsign/upload —
+  `lintian -EvIL -pedantic` on the new *and* the original dsc as baseline;
+  summary report with errors (always) and warnings (maybe, with
+  pre-existing/new verdict). First execution on LP #2176181 (tenacious
+  2.44-1ubuntu4): 0 errors, 12 warnings — all pre-existing.
+- **2026-11-27** — First case (LP #2176181, glibc s390x iconv early-clobber)
+  added the *Release landscape & affected-release triage* section: canonical
+  LP bug URL rule, in-service releases as of 2026-11 (noble/resolute/
+  stonking/tenacious-dev; EOL oracular/plucky/questing skipped), fix order
+  dev-first then newest→oldest, triage method (title/tags → rmadison all
+  pockets → pull-lp-source -d + single-file tar extraction), sourceware
+  Anubis → api.github.com fallback (bminor/glibc mirror: current commits,
+  stale tags), and the pull-lp-source dsc-signature caveat.
+- **2026-11-27** — Standing rules confirmed by the user and recorded:
+  rmadison auto-skips out-of-service releases; initial target release is
+  hinted by title/tags **and** by per-series bug tasks (*Affects* table,
+  e.g. LP #2002511); fix order dev-first then newest→oldest (already
+  documented); **always create a `notes.md`** per case folder; **quilt
+  patch headers must always be DEP-3-compliant** (new section added).
+- **2026-11-27** — **Pipeline flow completed at the front** (user rule): the
+  flow starts with *which bug (number) → read & investigate → check affected
+  in-service releases → find the fix* (upstream cherry-pick if available —
+  trivial in LP #2176181, but **not always**; develop one otherwise) *→*
+  source build (dev release first) → lintian gate → minimality check →
+  debsign → PPA upload (no polling). Steps renumbered 1–14 accordingly.
+- **2026-11-27** — Pipeline reworked into **22 fine-grained steps in 5
+  phases** (A intake/analysis · B packaging · C test build · D docs/upload ·
+  E acceptance/verification/release) — one action per step, kept granular
+  for future automation. New user rules added: **riscv64 builds are
+  extremely slow → normally do not wait for them**; **a failed build with
+  no build log = Launchpad infrastructure issue → simply restart the
+  build**. Both recorded in *PPA test builds* and in pipeline step 15.
+- **2026-11-27** — New *Changelog entry style* section (user rules): every
+  entry carries `LP: #1234567`; **active voice** ("Update", not "Updated");
+  **80 chars/line absolute max**; **compact** (LP #2176181 entry = benchmark);
+  **path abbreviation** `debian/` → `d/`, `debian/patches/` → `d/p/`
+  (applies to future entries; the already-uploaded tenacious entry spelled
+  `debian/patches/` out in full).
+- **2026-11-27** — New **Quilt fuzz check** gate (user rule): when a new/
+  updated source package is created, **no patch in the series — old or
+  new — may report fuzz**; fuzz breaks the build. Procedure:
+  `quilt pop -a && quilt push -a` watching for fuzz; on fuzz →
+  `quilt refresh` the affected patch, re-run, confirm zero fuzz, add a
+  `* Refresh d/p/<patch> to solve fuzz.` changelog bullet. Gate order
+  before debsign: zero fuzz → lintian gate → minimality check. (The
+  tenacious package of LP #2176181 passed: series applied with zero fuzz.)
+- **2026-11-27** — PPA build triage: for an **arch-specific fix**, the
+  affected arch's build is the critical result (LP #2176181: s390x build
+  34027041 succeeded — reported by the user; agent did no LP lookups).
+- **2026-11-27** — User corrections/decisions on the tenacious leg (LP
+  #2176181): **amd64v3** — successful build suffices, no separate binary
+  lintian on amd64v3 beyond amd64; **-O2 framing corrected** — a repro
+  crashing at -O1 does *not* prove -O2/-O3 are safe, it's just unknown (may
+  well crash there too); **autopkgtest deferred to -proposed** since the
+  tests already run as part of the package build (package-specific
+  decision). Debdiff created & re-verified against the signed dscs.
+- **2026-11-27** — LP mechanics recorded: **adding an affected series task**
+  (`bug.addTask(target=series.getSourcePackage(name=…))` + `In Progress`),
+  and **attaching the per-leg debdiff** via `lp_ppa.py attach` with a
+  comment carrying version transition + upstream commit + build/test
+  status (LP #2176181: attachment 6021530, tenacious task added).
+- **2026-11-27** — LP comment structure (user preference): PPA-build
+  announcement as a **separate comment before** the debdiff attachment
+  ("PPA test builds are available in this PPA: <URL>") — **never mention
+  pending/delayed arches (riscv64) in LP comments**; attachment comment
+  itself stays minimal (version transition + fix); optional "Test suite
+  is executed during build time". New resource rule: **remote s390x test
+  system** — ask the user for SSH access once the affected-arch build
+  succeeded (not always available); concrete host goes in the case
+  folder's notes.md, not the repo.
+- **2026-11-27** — New *Version string per leg* section (user pointer to the
+  upstream version-strings doc): dev release = plain `ubuntuN` increment;
+  SRU = increment `Y` in `ubuntuX.Y` (never `X`), `.1` on first SRU,
+  `ubuntu0.1` if no prior delta, `YY.MM` disambiguation for identical base
+  versions across releases, and the **upgrade-path invariant** (dev on down
+  must compare older than the release above). Stonking 2.44-1ubuntu2.2
+  uploaded to lp2176181 (signature pre-verified, Good signature).
+- **2026-11-27** — Incident lesson (user prompt): **numeric identifiers are
+  never trusted from memory** — grep-verify LP/BZ/CVE/commit ids against
+  their source after every write; transposed digits happen (LP #2176181
+  resolute changelog: `#343452` typo caught pre-build, fixed to `#34952`).
+  Recorded in *Upload requirements*.
+- **2026-11-27** — Incident lesson (user catch): the **stonking** leg was
+  uploaded to the PPA but its LP-side actions (series task, debdiff
+  attachment) were skipped — "go" for an upload was mis-scoped as
+  dput-only. Fix: **per-leg LP checklist** added to pipeline step 17
+  (series task → In Progress; debdiff attached per leg; PPA comment once
+  per PPA; notes row updated). A leg counts as done only with all boxes
+  ticked. Stonking task + debdiff (attachment 6021536) added retroactively.
+- **2026-11-27** — Rule elevated to **golden rule 6** (user emphasis): process
+  *every* affected in-service release, dev-first then newest→oldest,
+  **never skip a leg in between** unless explicitly asked; each leg gets
+  the full treatment (gates + per-leg LP checklist); an upload "go" covers
+  the whole leg.
+- **2026-11-27** — Per-leg LP checklist extended (user hints): **mirror
+  assignee + importance from the previous series task** when adding a
+  series (not applicable to the dev release); **check the project entry**
+  (ubuntu-z-systems / ubuntu-power-systems): New/Triaged/Confirmed → set
+  *In Progress*; Unassigned → assign *Skipper Bug Screeners* resp.
+  *Ubuntu on IBM Power Systems Bug Triage*. Token lesson: task-*assignee*
+  fields need the **private token** (`credentials-private`) — the PPA
+  token gets `ValueError: no server-side permission` on them.
+- **2026-11-27** — SRU-template drafting rules (user review of the LP
+  #2176181 draft): **always keep the draft as a dedicated file**
+  `lp<NNNNNNN>/sru-template-draft.md` (never chat-only — copy-paste);
+  **keep it compact**; **[ Test Plan ] must be copy-pasteable commands with
+  expected output** (executable by someone unfamiliar with the case);
+  arch-scope statements ("no regressions outside s390x") go into
+  **[ Where problems could occur ]**, not the Test Plan.
+- **2026-11-27** — Template-length calibration (user): more tests are fine
+  but **don't go over and beyond** — the LP #2176181 draft was rated
+  "just fine, maybe already a bit too much"; that level is the upper bound
+  for future Test Plans.
+- **2026-11-27** — LP bug-description posting rule (user): template goes on
+  top under a `SRU Justification:` headline, followed by a `__________`
+  separator, with the **original description kept verbatim below** —
+  compose by reading the current description first and asserting the
+  original survives intact. Applied to LP #2176181 (5613 chars posted).
