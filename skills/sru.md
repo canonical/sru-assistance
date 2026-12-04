@@ -396,6 +396,38 @@ special types see upstream "special" how-to.
   time, don't assume. Record the concrete host in the case folder's
   `notes.md`, **not** in this skill (the repo may go public; internal host
   details stay local).
+- **Tests that can break remote access** (e.g. anything touching OpenSSL,
+  sshd, PAM, networking) — learned on LP #2178514:
+  - **Safety net first**: a transient dead-man timer
+    (`systemd-run --on-active=15min …`) that undoes the risky change **and**
+    runs `systemctl reset-failed ssh.service ssh.socket; systemctl start
+    ssh.socket ssh.service`; disarm only after a **new, separate** SSH login
+    succeeded. For **reboot tests** use a persistent boot-time unit instead
+    (transient timers do not survive a reboot) and condition it on the real
+    failure signal, not on `ssh.service` being active — it is socket-
+    activated and legitimately inactive until the first connection.
+  - **Report the service state separately**: `sshd -t` also fails with
+    "Missing privilege separation directory: /run/sshd" when ssh.service is
+    down — never read that as a failure of the package under test.
+  - **needrestart restarts ssh.service** after apt runs when an sshd process
+    has a removed/replaced library mapped — e.g. a test session opened while
+    a provider drop-in was active, then the package purged. If the system is
+    in the broken state at that moment, SSH is gone. Open the test session
+    *before* installing the provider, and purge/reinstall in a separate
+    connection.
+  - **apt links libcrypto** (libapt-pkg, http/https methods, sqv): when
+    OpenSSL is broken, `apt update`/downloads fail; only
+    `apt install ./local.deb` works. A Test Plan must fetch the fixed package
+    while the system is still healthy (enable -proposed + `apt-get download
+    <pkg>/<series>-proposed` before reproducing).
+  - **Verification transcript**: store every real command with its full
+    output and exit code as `<pkg>_<version>_verification_<series>.log` in
+    the case folder (clean install; harness lines marked `# harness:`).
+    **Never expose the local system** in it — no local host name, IP address
+    or SSH key fingerprint (they appear e.g. in the test system's sshd journal
+    lines): filter the log through a redaction (`<local-system-ip>`,
+    `<local-ssh-key>`, "local system") and note the redaction in the log. The
+    test system's own name may stay.
 - A build marked **failed but with no build log** points to a Launchpad
   **infrastructure issue**, not a package problem → **simply restart the
   build** and re-check later (on user signal).
@@ -928,3 +960,11 @@ something new is done or learned here:
   the sponsor to upload** — the sponsor either accepts the debdiff (and/or
   PPA) or asks for a git-ubuntu MR; **their decision, not knowable in
   advance**. First full run (LP #2176181) otherwise complete.
+- **2026-12-01** — LP #2178514 (libzpc2-provider OpenSSL drop-in disabling the
+  default provider → sshd "PRNG is not seeded"): new *Tests that can break
+  remote access* rules under *PPA test builds* — dead-man timer incl.
+  `reset-failed` + socket start, persistent boot-time safety for reboot tests,
+  service state reported separately from `sshd -t` (`/run/sshd`), needrestart
+  restarting ssh.service when an sshd process has a removed library mapped,
+  apt linking libcrypto (fetch the fix while healthy, `apt install ./deb`),
+  and the `<pkg>_<version>_verification_<series>.log` transcript convention.
