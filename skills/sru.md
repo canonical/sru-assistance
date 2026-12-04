@@ -314,7 +314,10 @@ special types see upstream "special" how-to.
     - (Or: direct upload by an entitled uploader — sets the relevant bug
       task *In Progress*.) In this workspace: the agent prepares
       everything and the **user** uploads after explicit OK — see golden
-      rules.
+      rules. For **universe** packages the user (a MOTU) uploads to the
+      development release *and* to stable releases directly; stable
+      uploads still land in the SRU queue (Unapproved) for review by the
+      SRU team.
     **Per-leg LP checklist — a leg is only DONE when all boxes are ticked:**
     - [ ] series task `glibc (Ubuntu <Series>)` exists on the bug
           (`bug.addTask(target=series.getSourcePackage(name=…))`)
@@ -415,11 +418,25 @@ special types see upstream "special" how-to.
     in the broken state at that moment, SSH is gone. Open the test session
     *before* installing the provider, and purge/reinstall in a separate
     connection.
-  - **apt links libcrypto** (libapt-pkg, http/https methods, sqv): when
-    OpenSSL is broken, `apt update`/downloads fail; only
-    `apt install ./local.deb` works. A Test Plan must fetch the fixed package
-    while the system is still healthy (enable -proposed + `apt-get download
-    <pkg>/<series>-proposed` before reproducing).
+  - **apt links libcrypto** (libapt-pkg): with OpenSSL's default provider
+    gone, `apt update` fails for *new* sources with `Hash Sum mismatch` (the
+    "received" hashes list no SHA512 — measured on LP #2178514), so the fix
+    cannot be looked up in `-proposed` afterwards (`apt-get download <pkg>/
+    <series>-proposed`: "Release … was not found"). Downloads and installs
+    from already indexed sources still work (`apt install ./file.deb` also
+    fetched the repo copy when the same version is in -proposed). A Test Plan
+    must therefore enable -proposed, `apt update` and download the fix while
+    the system is still healthy, *before* reproducing. (An earlier version
+    of this note claimed "apt cannot download anything" — that was wrong.)
+  - **needrestart trap after a reboot**: services started while a provider
+    drop-in is active (ssh.service, systemd-resolved, …) map the provider
+    `.so`. Purging the package deletes it, and the next apt run lets
+    needrestart restart those services — if that happens while the broken
+    state is active, sshd ("PRNG is not seeded") and systemd-resolved
+    ("library has no ciphers" → **no DNS**, apt cannot reach any mirror) die.
+    `needrestart -b` only *lists*; before reproducing, restart what it
+    flags while the system is healthy (`systemctl restart …`) and verify
+    that no `NEEDRESTART-SVC` line is left.
   - **Verification transcript**: store every real command with its full
     output and exit code as `<pkg>_<version>_verification_<series>.log` in
     the case folder (clean install; harness lines marked `# harness:`).
@@ -534,6 +551,26 @@ description first, compose
 `SRU Justification:\n\n<template body>\n\n__________\n\n<original>`
 (assert: title matches, original contained, headline present — before
 saving).
+
+**Every write to a bug description is guarded and the description is
+re-checked later** (LP #2178514): other people edit the same field — the
+user via the web form, LP is slow and retries, so a form loaded earlier can be
+saved later and **silently overwrite the agent's earlier edits** (all
+corrections made hours before were lost this way; only the user's own new
+bullet was meant to change). Rules:
+- Before each write read the live text and `assert live == last text I
+  wrote/read`; after the write read back and compare. Keep the live text in
+  the case folder (`bug-description-current.md`).
+- When the user mentions that they edited the description, or any later
+  read looks different (e.g. a new bullet), **diff it against my last
+  written text before doing anything else** — not just "is the line there".
+- Diagnose with `bug.activity` (who changed `description`, when). Then
+  merge, never overwrite: `git merge-file -p ours base theirs`
+  (base = the text before both edits, ours = my corrections, theirs = the
+  live text). A web-form edit can turn leading spaces into **non-breaking
+  spaces (U+00A0)** — normalize them before diffing/merging.
+- Tell the user that and why their edit lost earlier changes, and ask them
+  to reload the page before editing again.
 
 - **Keep it compact** — the bug audience needs substance, not prose. More
   tests in the Test Plan are welcome, but **don't go over and beyond**:
@@ -740,6 +777,31 @@ Per bug, three steps:
    - set the tags: success → `verification-needed-<series>` becomes
      `verification-done-<series>`; failure → `verification-failed-<series>`.
    Keep a local copy of the results in the bug's `lp<NNNNNNN>/` folder.
+
+   **How the verification is posted** (user rules, LP #2178514):
+   - The comment is **crisp**: tested version, the `apt policy` output,
+     two sentences of result, a pointer to the attached log, the tag
+     change. **No infrastructure details** (reboots, test harness, safety
+     nets, aborted attempts, host rebuilds) — they do not matter for the
+     verification itself.
+   - The **log attached is the test plan's own transcript only**, trimmed
+     accordingly (no preparation section, no harness lines, no extra reboot
+     test, no notes about failed attempts); the complete log stays local as
+     `…<series>-proposed.full.log`. Redact the local system (IP, SSH key
+     fingerprint, host name); the test system's name may stay.
+   - Attach the log as a **plain (non-patch) attachment** via
+     `bug.addAttachment(…, is_patch=False)` (`lp_ppa.py attach` always
+     marks files as patches) and use the verification comment as the
+     attachment's comment — one message, not two.
+   - Then flip the tag (keep the other tags): `verification-needed-<series>`
+     → `verification-done-<series>`.
+   - Log naming: `<pkg>_<version>_verification_<series>.log` for the PPA
+     pre-verification (attached earlier with the comment "pre-verified
+     based on PPA build", one attachment per comment) and
+     `<pkg>_<version>_verification_<series>-proposed.log` for the real
+     -proposed verification. Use the **real archive packages and source**
+     from -proposed, with the Test Plan followed literally (no PPA
+     stand-in).
 
 ## Release checklist (all must hold)
 
@@ -968,3 +1030,20 @@ something new is done or learned here:
   restarting ssh.service when an sshd process has a removed library mapped,
   apt linking libcrypto (fetch the fix while healthy, `apt install ./deb`),
   and the `<pkg>_<version>_verification_<series>.log` transcript convention.
+- **2026-12-04** — LP #2178514 SRU verification (stonking-proposed): corrected
+  the apt note (measured: `apt update` fails with Hash Sum mismatch, downloads
+  and installs from indexed sources work) and added the needrestart-after-
+  reboot trap (services that mapped the provider lose it on purge; the next
+  install restarts them while broken → sshd and systemd-resolved die → no DNS).
+  A failed verification run is kept as `…-run1-aborted.log`, the clean one as
+  `<pkg>_<version>_verification_<series>-proposed.log`.
+- **2026-12-04** — LP #2178514 verification posted (user OK): description
+  re-written as a 3-way merge after discovering that a web-form edit at 10:49
+  on Dec 1 had silently overwritten the agent's two earlier corrections
+  (stale form; NBSPs introduced; guard + merge + activity-log rules added to
+  *Documenting the bug*); verification comment kept crisp without
+  infrastructure details, log trimmed to the test plan transcript and
+  attached as a plain attachment with the comment, tag flipped to
+  `verification-done-stonking`; universe/MOTU upload note added to step 17.
+  Also noted: upstream PR (doc) merged — a maintainer's open question there
+  is the user's to answer.
