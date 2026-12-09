@@ -69,6 +69,14 @@ wins on conflict):
    (human-in-the-loop tiers, private-bug handling, lintian, quilt, debdiff,
    long-running commands). The **Launchpad**, **dput** and **debsign** skills
    cover their respective mechanics.
+8. **Prove before you present.** No MR, no push, no "ready to sign/upload"
+   until the exact source package was **built** (locally in a clean chroot
+   *with* the build-time tests, then in the PPA on all arches) and its
+   **autopkgtests pass** (→ *Build-and-test gate*). Never call something
+   "built" or "ready" that was not built; say exactly what was checked.
+   (Incident LP #2062119/#2172071, 2026-12-09: a reworked patch was handed
+   over as "ready" after it had only been applied, never compiled; it failed
+   on every arch and the user had to reset the MRs to Work in progress.)
 
 ## Workspace layout & naming conventions
 
@@ -109,19 +117,19 @@ Worked example:
 ```
 lp2054321/                                              # SRU of libtraceevent 1.9.0-2 → 1.9.0-2ubuntu1 (tenacious)
 ├── notes.md                                            # bug/SRU state, decisions, TODOs
-├── libtraceevent_tenacious_from_1.9.0-2_to_1.9.0-2ubuntu1.diff
+├── debdiff_libtraceevent_tenacious_from_1.9.0-2_to_1.9.0-2ubuntu1.diff
 ├── libtraceevent-1.9.0_tenacious/                     # source package tree, iteration 1
 ├── libtraceevent-1.9.0+ppa1_tenacious/                 # rebuilt iteration 2 (+ppaN suffix)
 └── verification.md                                    # -proposed test results (also posted as bug comment)
 ```
 
-### Debdiff naming (no prefix)
+### Debdiff naming (`debdiff_` prefix)
 
-`<package-name>_<ubuntu-release-codename>_from_<old-version-string>_to_<new-version-string>.diff`
+`debdiff_<package-name>_<ubuntu-release-codename>_from_<old-version-string>_to_<new-version-string>.diff`
 
-Example: `libtraceevent_stonking_from_1.9.0-2_to_1.9.0-2ubuntu1.diff`
-(versions without epoch). One debdiff per version transition, kept in the
-bug's `lp<NNNNNNN>/` folder.
+Example: `debdiff_libtraceevent_stonking_from_1.9.0-2_to_1.9.0-2ubuntu0.1.diff`
+(versions without epoch). Do **not** use debdiff's default naming. One
+debdiff per version transition, kept in the bug's `lp<NNNNNNN>/` folder.
 
 ### Git
 
@@ -146,11 +154,11 @@ string, `N` an integer that increases by one per new iteration:
 - …
 
 > Sorting note (from the global guidelines): `+ppaN` sorts *above* the plain
-> version, `~ppaN` sorts *below*. If an iteration version is ever built and
-> thrown at a (scratch) PPA, that matters — and a `+ppaN`/`~ppaN`-suffixed
-> version is never the final uploaded revision: drop the suffix and finalize
-> the real Ubuntu version before any real upload (needs all-pocket check via
-> `rmadison`).
+> version, `~ppaN` sorts *below*. **Folder names keep `+ppaN`; PPA test
+> uploads carry `~ppaN`** (→ *PPA test builds*, "Version suffix of PPA test
+> builds") — and a `+ppaN`/`~ppaN`-suffixed version is never the final
+> uploaded revision: drop the suffix and finalize the real Ubuntu version
+> before any real upload (needs all-pocket check via `rmadison`).
 
 ### Quilt patches — always DEP-3 compliant
 
@@ -265,6 +273,18 @@ special types see upstream "special" how-to.
    file(s), edit, `quilt refresh`; register in `series`; then the
    **quilt fuzz check** over the whole series — no patch, old or new, may
    report fuzz (→ *Quilt fuzz check*).
+   **Per-release delta check** — never assume the dev-release patch set fits
+   an older release: diff `debian/tests/` (control, scripts, `*.patch`) and
+   `debian/patches/series` between the dev release and the target release.
+   For every Ubuntu patch that is applied at **test time** (e.g.
+   `patch -p1 < debian/tests/*.patch`) run `patch --dry-run` after *each* of
+   our patches, cumulatively, to find the one that conflicts. If an Ubuntu
+   patch already neutralises what our patch fixes, prefer **dropping our patch
+   for that release** (smaller delta) and say so in the SRU text.
+   (Incident: resolute ships `d/tests/autopkgtest-specific.patch`, absent in
+   stonking/tenacious. Our last patch rewrote the same line, 2 of 3 hunks
+   failed, so every resolute autopkgtest would have failed at the patch step
+   while all PPA builds were green.)
 8. **Add the changelog entry** — `dch -v <new-version> -D <suite>
    --urgency=…`; active voice, compact, `LP: #NNNNNN`, ≤ 80 columns,
    paths abbreviated `d/`, `d/p/` (→ *Changelog entry style*).
@@ -274,6 +294,34 @@ special types see upstream "special" how-to.
     `.dsc`; report errors (blockers) + warnings (OK if pre-existing).
 11. **Minimality check** — `debdiff old.dsc new.dsc`, read it, confirm
     *exactly* the intended minimal delta.
+
+**Build-and-test gate (between steps 11 and 12; mandatory before any MR,
+push or "ready to sign"):**
+
+- **Build the exact source package** (same version string, same files) locally
+  in a clean chroot **with the build-time tests** — no `nocheck`, so unit
+  tests get compiled — and then in the PPA on all arches (step 15). Also build
+  the **final** version (without `~ppaN`), not only the `~ppaN` test version.
+  **A patch that applies is not a patch that compiles**; any rework of a patch
+  for another release needs a real build.
+- **A green PPA build is not a passing autopkgtest.** Run the release's own
+  packaged autopkgtests (`debian/tests/*`) against the exact source/binaries
+  on every arch available, before the MR. When the bug *is* an autopkgtest
+  failure this is the point of the SRU.
+- **Timing-dependent tests need LOOPS** (10+ runs; valgrind-only loops on the
+  slowest arch, but run tests in the order the package's `debian/tests/control`
+  implies — a later test may rely on state left by an earlier one) and a
+  **control run** without the fix. A single-run ablation cannot show a ~10%
+  flake (case: a fix was dropped after one clean run, then restored — 4
+  failures in 23 runs without it, 0 in 29 with it). Do not poll or log in to
+  the test host while a loop runs when the test is sensitive to stray system
+  activity. Keep **all** results, also discarded runs, in a test matrix file in
+  the case folder.
+- **Test-runner honesty**: if the runner builds with `nocheck` or needs a host
+  accommodation (e.g. a CPU-mask patch only on the TEST source), record it in
+  the matrix and never let it enter the shipped source.
+- **Verify that downloads/greps were non-empty** before claiming "identical"
+  (an empty input compares equal).
 
 **Phase C — test build (user-gated):**
 
@@ -291,6 +339,10 @@ special types see upstream "special" how-to.
     re-check later. A *completed* build suffices (fetch `.deb`s from its
     "Built files"), never wait for publishing. After the relevant builds:
     **binary lintian vs baseline** and **test runs** (→ *PPA test builds*).
+    **Rejected uploads are silent**: when the user reports "uploaded" /
+    "builds complete" and an expected source/version is missing in the PPA,
+    report it and ask the user to check the rejection mail (case: a `~ppa2`
+    was rejected because of a typo). Look only on the user's signal.
 
 **Phase D — SRU documentation & upload (per SRU leg, user-gated):**
 
@@ -311,6 +363,20 @@ special types see upstream "special" how-to.
       `https://git.launchpad.net/ubuntu/+source/<pkg>`), push the fix,
       open a **merge proposal** against the target repo and request
       `ubuntu-sponsors` review.
+    - **Both routes may coexist**: offer the MR and attach the debdiffs as
+      alternatives for the sponsor. Remove superseded debdiffs (outdated
+      attachments only with the user's OK).
+    - **git-ubuntu commit hygiene** (sponsors check commit boundaries and fix
+      wrong ones): one logical change per commit; `d/control: update-maintainer`
+      touches only `debian/control`; ALL changelog work goes into ONE last
+      "changelog" commit; check every commit with `git show --stat <commit>`
+      before pushing. `git checkout <commit> -- <file>` stages the file — check
+      `git status` / `git diff --cached` before the next commit. Quilt patches
+      need `git add -f` (upstream `.gitignore` often ignores `patches`). No
+      push/MR before all `Forwarded:` URLs are final; no force-push after the
+      review started. The git-ubuntu pre-commit hook rejects an inherited empty
+      `debian/.debhelper/...` directory; if committing with `--no-verify`,
+      **disclose it** to the sponsor.
     - (Or: direct upload by an entitled uploader — sets the relevant bug
       task *In Progress*.) In this workspace: the agent prepares
       everything and the **user** uploads after explicit OK — see golden
@@ -466,6 +532,31 @@ special types see upstream "special" how-to.
   (b) is the tag swap identical across legs/bases? If no + yes → PPA
   artifact; report, don't act, and note the SRU upload is source-only
   (archive rebuilds it its own way).
+- **Version suffix of PPA test builds**: `~ppaN` — successive iterations DO
+  count as newer (`~ppa1` < `~ppa2` < `~ppa10`, compared numerically;
+  `dpkg --compare-versions`), and the whole series sorts *below* the plain
+  final, so the final can be uploaded later without a version bump.
+  **But: once the plain version itself was uploaded + accepted in the PPA
+  (a *failed build still counts as an accepted upload*), any further
+  `~ppaN` sorts lower and Launchpad rejects it** — for iterations after
+  that point, switch to `+ppaN` (sorts *above* the plain version). The
+  `+ppaN` suffix also remains for local folder names. The final package
+  must differ from the tested `~ppaN` only in changelog version/date —
+  verify and state it, and build it (→ *Build-and-test gate*).
+- **Exact-binary checks vs the archive** (extends *Binary lintian after the
+  build*): besides lintian tag sets compare the **exported symbols, SONAME and
+  NEEDED** of the PPA libraries with the archive libraries; for the same
+  toolchain compare the `.text` of the library to prove which code changed
+  (e.g. a test-only patch must not change library code).
+- **Test hosts beyond s390x**: the *remote s390x test system* rule generalises —
+  ask for password-less SSH to hardware matching the failing arch/config (e.g.
+  ppc64el with 64K pages). Host names stay in the case folder's `notes.md`. Run
+  long jobs detached (`setsid … < /dev/null`, `ssh -f -n`) and wait with a local
+  retrying waiter — long SSH sessions drop, and `pkill -f` can match its own ssh
+  command line. Never bypass SSH host-key checks without the user's
+  confirmation; free disk space only by deleting our own regenerable
+  artefacts, and say what was deleted. Chroot bind mounts of `/dev`, `/sys`,
+  `/proc` only inside `unshare --mount --propagation private`.
 - **Test story per package** — check (a) build-time tests: does the package
   run its test suite during build (glibc does — full upstream suite; assess
   the build log: `FAIL:`/`XFAIL:`/`XPASS:` lines, `tests.sum`, build
@@ -475,7 +566,9 @@ special types see upstream "special" how-to.
   emulation on the amd64 host** (no qemu-s390x, no binfmt) — or defer to
   the -proposed SRU verification (when the tests already run as part of
   the build, deferring the standalone autopkgtest to -proposed is fine —
-  LP #2176181 practice). Beware reproducers that depend on build flags
+  LP #2176181 practice; **not** when the bug itself is an autopkgtest failure:
+  then they must pass on the exact PPA binaries before any MR, see
+  *Build-and-test gate*). Beware reproducers that depend on build flags
   (LP #2176181 repro crashes at -O1; stock builds use -O2): a repro not
   crashing at a given level **does not prove** that level is safe — it may
   crash there too, it is just *unknown/unverified*; state exactly that in
@@ -589,6 +682,22 @@ name_or_version='<series>').getSourcePackage(name='<pkg>'))` — then
 `task.status = 'In Progress'; task.lp_save()` when work on that leg starts.
 **Verify bug number and title before any LP write** (rule 4).
 
+**Launchpad API quirks** (case LP #2062119/#2172071): `removeFromBug()` works
+but raises a spurious `NotFound` — check the real state afterwards instead of
+retrying; `addAttachment(data=<bytes>, …)`; `createMergeProposal` needs
+`reviewers=[<self_link>]` and `review_types=[""]`, bugs via `linkBug`; the file
+service returns 503 at times — back off, do not hammer it. Wrap every write:
+retry + re-verify bug number/title + read back.
+
+**One fix set closing several bugs**: one PPA (`lp<A>+lp<B>`), the same SRU
+description on each bug (each keeps its own original text below `__________`),
+debdiffs attached to the bug(s) they belong to, the MR linked to all bugs, and
+`Launchpad-Bugs-Fixed` listing them. The user sets series task status and
+importance; mirror what was set. SRU text: do not repeat upstream URLs (they
+are in the quilt `Forwarded:` headers); no "cherry-picks only / no version
+bump" bullet; keep results structured and brief and state exactly what waits
+for whom (never "waiting for X" if X was not confirmed).
+
 **Attaching the debdiff** per release leg (`lp_ppa.py attach --bug N --file
 … --comment … --description …`) — user-OK required each time. **Comment
 structure** (user preference):
@@ -640,7 +749,9 @@ them from the bug.
 - Local packaging style (from the global guidelines): only ever add a *new*
   changelog entry, bullets start capitalized, ≤ 80 columns per line, placeholder
   `LP: #7777777` when no real bug exists, `d/watch` format + `Standards-Version`
-  kept current.
+  kept current **in the development release only. Never change
+  `Standards-Version` in an SRU** — it belongs to the packages of the underlying
+  release. Check: `grep '^[+-]Standards-Version' <debdiff>` must be empty.
 - **Minimality is a hard requirement — always inspect the debdiff.** After
   building the new source package, generate the debdiff and read it: it must
   contain **exactly the intended minimal delta** (the fix + its changelog
@@ -1047,3 +1158,20 @@ something new is done or learned here:
   `verification-done-stonking`; universe/MOTU upload note added to step 17.
   Also noted: upstream PR (doc) merged — a maintainer's open question there
   is the user's to answer.
+- **2026-12-09** — **Debdiff naming reversed** (user): new debdiffs now carry
+  a **`debdiff_` prefix** —
+  `debdiff_<pkg>_<codename>_from_<old>_to_<new>.diff` (matches the user's
+  original first example from 2026-11-27; supersedes that day's "no prefix"
+  decision). Applies to new debdiffs; the existing LP #2176181 files and
+  their Launchpad attachments keep the old prefixless names — history stays
+  history.
+- **2026-12-09** — LP #2062119/#2172071 (libtracefs + libtraceevent), lessons:
+  golden rule 8 and the *Build-and-test gate* (exact package built locally with
+  tests and in the PPA; autopkgtests on the exact binaries; loops + control
+  runs); *per-release delta check* of `debian/tests/` (resolute
+  `autopkgtest-specific.patch` vs our patch); git-ubuntu commit hygiene and the
+  `--no-verify` disclosure; rejected uploads are silent; `~ppaN` version suffix;
+  exact-binary comparison (symbols/SONAME/NEEDED/`.text`); Launchpad API quirks;
+  multi-bug SRUs. **Corrections:** debdiff names carry the `debdiff_` prefix
+  again (supersedes the 2026-11-27 decision); `Standards-Version` is never
+  changed in an SRU (only in the development release).

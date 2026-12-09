@@ -13,9 +13,9 @@ and never store credentials or tokens here.
 
 Key conventions (details in `skills/sru.md`):
 
-- Debdiffs: `<package>_<codename>_from_<old-version>_to_<new-version>.diff`
-  (no prefix), e.g.
-  `libtraceevent_stonking_from_1.9.0-2_to_1.9.0-2ubuntu1.diff`
+- Debdiffs: `debdiff_<package>_<codename>_from_<old-version>_to_<new-version>.diff`
+  (with `debdiff_` prefix), e.g.
+  `debdiff_libtraceevent_stonking_from_1.9.0-2_to_1.9.0-2ubuntu1.diff`
 - Debian source package folders:
   `<package>-<version>_<codename>`, e.g. `libtraceevent-1.9.0_tenacious`;
   iterations append `+ppaN` (`…1.9.0+ppa1_tenacious`, `…+ppa2…`).
