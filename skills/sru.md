@@ -322,6 +322,50 @@ push or "ready to sign"):**
   the matrix and never let it enter the shipped source.
 - **Verify that downloads/greps were non-empty** before claiming "identical"
   (an empty input compares equal).
+- **Build the final source the way the sponsor builds.** We do not know
+  exactly how a sponsor builds; **assume `sbuild` locally with the `unshare`
+  backend** (Launchpad's buildds still use schroot, so a green PPA build does
+  not show unshare-only failures). Set it up once: a tarball
+  (`mmdebstrap --variant=buildd --mode=unshare <series>
+  ~/.cache/sbuild/<series>-<arch>.tar.zst <mirror>`) and an `/etc/subuid` +
+  `/etc/subgid` entry for the build user, then
+  `sbuild --chroot-mode=unshare -d <series> --no-run-autopkgtest <pkg>.dsc`.
+  Run it on the **base** source too to see which failures were already there.
+  (Case LP #2062119: resolute libtracefs failed with `fakeroot not found`
+  because of an empty `Rules-Requires-Root:`; a sponsor found it, the PPA did
+  not.)
+- **Where does the autopkgtest run? Check `Restrictions:`** in
+  `debian/tests/control`. A test with `isolation-machine` runs in a **VM with
+  the release's own kernel**. Without it the archive runs the test in an **LXD
+  container that shares the worker's host kernel** (noble hosts, 6.8.x), also
+  for newer releases. Kernel-facing tests (tracefs, BTF, kprobes, ring-buffer
+  mmap, page size) can therefore behave differently on the archive's
+  containers, in a VM, or on a developer machine with a newer kernel (case:
+  libtraceevent `read BTF` skipped or passed in the archive, failed on a 7.x
+  kernel — with the unmodified archive package too). **Before interpreting a
+  log, read its header**: the `command line:` (`-- lxd …`, `--vm` or not) and
+  `testbed running kernel:`. For kernel-facing tests run them **in a VM with
+  the release's own kernel as well as in a container**, and prove that a
+  failure is pre-existing by running the **unmodified archive package** in the
+  same environment (and `migration-reference/0` in the archive).
+- **Test-host hygiene** (timing- and state-sensitive tests):
+  - After any aborted/killed run **reset the tracing state** (current tracer,
+    enabled events, leftover instances); left-over state made later runs spin
+    in a read loop ("hang") and produced invalid results.
+  - Do **not** poll or log in during a loop; use one waiter that reads once at
+    the end. Compare a *quiet* loop with a *polled* loop, and record strays
+    with a test-source-only debug patch (never shipped).
+  - Match the archive's limits (e.g. the soft `nofile` limit; autopkgtest's
+    runner resets `ulimit` via PAM, so set it in `/etc/security/limits.d/` on
+    the test host and record that in the matrix).
+  - Test output goes through a pipe and is block-buffered: the last test name
+    in a log is unreliable for locating a hang.
+  - Never `pkill -f` a pattern that is part of your own command line.
+- **Reverse dependencies of every affected release up front**
+  (`reverse-depends -r <series> <binary>` plus `-b`): run their autopkgtests
+  with the archive libraries (control) and with the PPA libraries.
+- **Evidence discipline**: label a cause as *hypothesis* until a test shows
+  it, and correct statements that turn out wrong, in the same message.
 
 **Phase C — test build (user-gated):**
 
@@ -557,6 +601,9 @@ push or "ready to sign"):**
   confirmation; free disk space only by deleting our own regenerable
   artefacts, and say what was deleted. Chroot bind mounts of `/dev`, `/sys`,
   `/proc` only inside `unshare --mount --propagation private`.
+- **Autopkgtest environment** — see *Build-and-test gate* ("Where does the
+  autopkgtest run?"): `isolation-machine` ⇒ archive uses a VM; otherwise a
+  container with the host kernel. Decide per test which kernel it needs.
 - **Test story per package** — check (a) build-time tests: does the package
   run its test suite during build (glibc does — full upstream suite; assess
   the build log: `FAIL:`/`XFAIL:`/`XPASS:` lines, `tests.sum`, build
@@ -839,6 +886,18 @@ lintian -EvIL -pedantic <pkg>_<old-version>.dsc   # original — baseline
   minimality. **Report them, don't act on them** — unless they are *real
   bugs*, and then only via a **dedicated LP bug** (fix + separate upload,
   not folded into this SRU).
+- **Compare the delta against the base at ALL levels (E, W, I, P, X)**, and
+  for every tag that is only there in the base decide: does it **break a
+  sponsor's build** (sbuild with the unshare backend, see *Build-and-test
+  gate*)? A pre-existing tag is harmless only if it does not; one that does
+  gets a minimal fix in its **own commit** with a changelog bullet. The delta
+  itself must not add any new output (sponsors look at every level).
+- **`Rules-Requires-Root`** (lintian `debian-control-has-empty-field`;
+  policy 5.6.31): the field should ideally **not be in `debian/control`**
+  (absent = previous default `binary-targets` at build-API level 0). Only if
+  the field is **already present** and empty or invalid, set it to
+  `binary-targets` (previous behaviour; `no` only if root is really never
+  needed). Packages without the field are not touched.
 - **In the current development release**, lintian issues (E and W) **can**
   be fixed — minimal patching is not as strict there (still: mechanical
   fixes get their own changelog bullet; nothing unrelated gets smuggled
@@ -858,6 +917,13 @@ lintian -EvIL -pedantic <pkg>_<old-version>.dsc   # original — baseline
   its context, then repeat the full `pop -a && push -a` cycle and confirm
   **zero fuzz** remains (also record a `* Refresh d/p/<patch> to solve
   fuzz.` changelog bullet).
+- **Apply checks must catch silent skips**: `patch --dry-run` only counting
+  `FAILED` hid a `Reversed (or previously applied) patch detected` (the
+  patch's change was not applicable at all). Look for `Reversed|Skipping|fuzz|
+  offset` too, and use `dpkg-source -x` (applies the series with `-F0`) as the
+  real gate. Start a new source tree with `dpkg-source --skip-patches -x`
+  (plain `-x` applies the patches; deleting `.pc` then fails with "unexpected
+  upstream changes").
 - Gate order: **zero fuzz → lintian gate → minimality check → then** ask
   the user to debsign.
 
@@ -1175,3 +1241,13 @@ something new is done or learned here:
   multi-bug SRUs. **Corrections:** debdiff names carry the `debdiff_` prefix
   again (supersedes the 2026-11-27 decision); `Standards-Version` is never
   changed in an SRU (only in the development release).
+- **2026-12-14** — LP #2062119/#2172071 retrospective (stonking/resolute/noble):
+  build the final source the sponsor's way (sbuild unshare; tarball + subuid
+  setup; run on base and final); `Rules-Requires-Root` rule (absent is ideal;
+  only if already present set `binary-targets`) and the lintian "all levels,
+  sponsor-breaking tags" rule; autopkgtest environment check (`isolation-machine`
+  ⇒ VM with the release kernel, otherwise a container on the worker's host
+  kernel) and reading the log header before interpreting; test-host hygiene
+  (reset tracing state, quiet vs polled loops, fd limit, buffered output,
+  `pkill -f`); reverse dependencies up front; apply checks must catch
+  `Reversed`/skips; evidence discipline.
